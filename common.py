@@ -19,7 +19,10 @@ def embed(texts):
     v = np.array([d["embedding"] for d in sorted(data, key=lambda d: d["index"])], np.float32)
     return v / np.linalg.norm(v, axis=1, keepdims=True)
 
-def search(query, limit=8):
+def is_annotation(ident):
+    return ident.count("/") == 2          # group/key/PDF key; notes are group/key
+
+def search(query, limit=8, kind="all"):
     if not INDEX.exists():
         return f"No index at {INDEX}. Run index.py or check NOTES_INDEX."
     db = sqlite3.connect(INDEX)
@@ -27,6 +30,10 @@ def search(query, limit=8):
     db.close()
     if not rows:
         return "The index is empty."
+    if kind != "all":                     # filter before ranking, so the limit is still filled
+        rows = [r for r in rows if is_annotation(r[0]) == (kind == "annotations")]
+        if not rows:
+            return f"There are no {kind} in the index. Check the --include option used with index.py."
     matrix = np.frombuffer(b"".join(r[5] for r in rows), np.float32).reshape(len(rows), -1)
     scores = matrix @ embed([QUERY_PREFIX + query])[0]
     out, seen = [], set()
@@ -36,8 +43,14 @@ def search(query, limit=8):
             continue
         seen.add(ident)
         lib = f"groups/{group}" if group else "library"
-        out.append(f"{len(out)+1}. itemID {item_id} | key {key} | score {scores[i]:.2f}\n"
-                   f"   zotero://select/{lib}/items/{key}\n   {text[:300]}")
+        label, links = "note", f"zotero://select/{lib}/items/{key}"
+        if is_annotation(ident):
+            _, own_key, pdf_key = ident.split("/")
+            label = "annotation"
+            links = (f"open annotation: zotero://open-pdf/{lib}/items/{pdf_key}?annotation={own_key}\n"
+                     f"   select parent: {links}")
+        out.append(f"{len(out)+1}. {label} | itemID {item_id} | key {key} | score {scores[i]:.2f}\n"
+                   f"   {links}\n   {text[:300]}")
         if len(out) >= max(1, min(limit, 25)):
             break
     return "\n".join(out)
